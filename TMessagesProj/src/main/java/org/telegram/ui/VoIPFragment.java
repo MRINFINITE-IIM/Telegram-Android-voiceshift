@@ -1145,6 +1145,17 @@ public class VoIPFragment implements
         acceptDeclineView.setScaleY(1.15f);
 
         frameLayout.addView(buttonsLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
+        android.widget.TextView vcPillBtn = new android.widget.TextView(context);
+        vcPillBtn.setText("AI Voice");
+        vcPillBtn.setTextColor(0xFFFFFFFF);
+        vcPillBtn.setTextSize(12);
+        vcPillBtn.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(6), AndroidUtilities.dp(12), AndroidUtilities.dp(6));
+        android.graphics.drawable.GradientDrawable vcBg = new android.graphics.drawable.GradientDrawable();
+        vcBg.setColor(0xAA1F6FEB);
+        vcBg.setCornerRadius(AndroidUtilities.dp(18));
+        vcPillBtn.setBackground(vcBg);
+        vcPillBtn.setOnClickListener(v -> new org.telegram.messenger.voicechanger.VoiceChangerBottomSheet(activity).show());
+        frameLayout.addView(vcPillBtn, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.RIGHT, 0, 56, 16, 0));
         int horizontalMargin = isTablet() ? 100 : 27;
         frameLayout.addView(acceptDeclineView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 186, Gravity.BOTTOM, horizontalMargin, 0, horizontalMargin, 0));
 

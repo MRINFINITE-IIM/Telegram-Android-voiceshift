@@ -1,0 +1,265 @@
+package org.telegram.messenger.voicechanger;
+
+import java.util.Arrays;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
+import org.json.JSONObject;
+import org.telegram.messenger.voicechanger.VoiceChangerModels.LatencyStats;
+
+public class VoiceChangerStreamClient {
+    public interface StatsCallback {
+        void onStats(LatencyStats stats);
+    }
+
+    private final long maxLatencyMs;
+    private final StatsCallback onStatsUpdate;
+
+    private final OkHttpClient client = new OkHttpClient.Builder()
+            .pingInterval(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build();
+
+    private final ScheduledExecutorService pingScheduler = Executors.newSingleThreadScheduledExecutor();
+    private ScheduledFuture<?> pingFuture;
+
+    private volatile WebSocket webSocket;
+    private final AtomicBoolean connected = new AtomicBoolean(false);
+    private final AtomicLong lastResponseMs = new AtomicLong(0L);
+    private volatile String activeVoiceId = "preset_natural";
+    private volatile String activeEngine = "dsp";
+    private volatile long lastRttMs = 0L;
+    private volatile float lastInferMs = 0f;
+
+    private int chunkBytesTarget = 3840; // 120 ms @ 16 kHz mono PCM16
+    private final Object outAccumLock = new Object();
+    private byte[] outAccum = new byte[0];
+
+    private final Object inLock = new Object();
+    private final int maxInBufferBytes = 16000 * 2 * 1;
+    private final byte[] inBuffer = new byte[maxInBufferBytes];
+    private int inHead = 0;
+    private int inSize = 0;
+
+    public VoiceChangerStreamClient(long maxLatencyMs, StatsCallback onStatsUpdate) {
+        this.maxLatencyMs = maxLatencyMs;
+        this.onStatsUpdate = onStatsUpdate;
+    }
+
+    public void connect(String wsUrl, int sampleRate, int chunkMs, String voiceId, float indexRate, float protect) {
+        disconnect();
+        this.activeVoiceId = voiceId;
+        this.chunkBytesTarget = (sampleRate * chunkMs / 1000) * 2;
+        resetBuffers();
+
+        Request req = new Request.Builder().url(wsUrl).build();
+        webSocket = client.newWebSocket(req, new WebSocketListener() {
+            @Override
+            public void onOpen(WebSocket ws, Response response) {
+                connected.set(true);
+                lastResponseMs.set(System.currentTimeMillis());
+                setParams(null, indexRate, protect, null);
+                emitStats();
+                startHeartbeat();
+            }
+
+            @Override
+            public void onMessage(WebSocket ws, ByteString bytes) {
+                lastResponseMs.set(System.currentTimeMillis());
+                pushConvertedBytes(bytes.toByteArray());
+            }
+
+            @Override
+            public void onMessage(WebSocket ws, String text) {
+                lastResponseMs.set(System.currentTimeMillis());
+                handleControlMessage(text);
+            }
+
+            @Override
+            public void onFailure(WebSocket ws, Throwable t, Response response) {
+                connected.set(false);
+                emitStats();
+            }
+
+            @Override
+            public void onClosed(WebSocket ws, int code, String reason) {
+                connected.set(false);
+                emitStats();
+            }
+        });
+    }
+
+    public void disconnect() {
+        if (pingFuture != null) {
+            pingFuture.cancel(true);
+            pingFuture = null;
+        }
+        connected.set(false);
+        WebSocket ws = webSocket;
+        if (ws != null) {
+            ws.close(1000, "Call ended");
+            webSocket = null;
+        }
+        resetBuffers();
+        emitStats();
+    }
+
+    public boolean isHealthy() {
+        if (!connected.get()) {
+            return false;
+        }
+        long age = System.currentTimeMillis() - lastResponseMs.get();
+        return age <= Math.max(maxLatencyMs * 3L, 2500L);
+    }
+
+    public void switchVoice(String voiceId) {
+        activeVoiceId = voiceId;
+        WebSocket ws = webSocket;
+        if (ws == null) return;
+        try {
+            JSONObject msg = new JSONObject();
+            msg.put("type", "switch_voice");
+            msg.put("voice_id", voiceId);
+            ws.send(msg.toString());
+        } catch (Exception ignored) {
+        }
+    }
+
+    public void setParams(Float pitchShift, Float indexRate, Float protect, Boolean bypass) {
+        WebSocket ws = webSocket;
+        if (ws == null) return;
+        try {
+            JSONObject msg = new JSONObject();
+            msg.put("type", "set_params");
+            if (pitchShift != null) msg.put("pitch_shift", pitchShift.doubleValue());
+            if (indexRate != null) msg.put("index_rate", indexRate.doubleValue());
+            if (protect != null) msg.put("protect", protect.doubleValue());
+            if (bypass != null) msg.put("bypass", bypass.booleanValue());
+            ws.send(msg.toString());
+        } catch (Exception ignored) {
+        }
+    }
+
+    public boolean processFrameInPlace(byte[] frame, int length) {
+        if (!isHealthy() || length <= 0) {
+            return false;
+        }
+        synchronized (outAccumLock) {
+            byte[] merged = new byte[outAccum.length + length];
+            System.arraycopy(outAccum, 0, merged, 0, outAccum.length);
+            System.arraycopy(frame, 0, merged, outAccum.length, length);
+
+            int offset = 0;
+            WebSocket ws = webSocket;
+            while (merged.length - offset >= chunkBytesTarget) {
+                byte[] slice = Arrays.copyOfRange(merged, offset, offset + chunkBytesTarget);
+                if (ws != null) {
+                    ws.send(ByteString.of(slice));
+                }
+                offset += chunkBytesTarget;
+            }
+            outAccum = Arrays.copyOfRange(merged, offset, merged.length);
+        }
+        return popConvertedBytes(frame, length);
+    }
+
+    private void pushConvertedBytes(byte[] data) {
+        synchronized (inLock) {
+            int overflow = (inSize + data.length) - maxInBufferBytes;
+            if (overflow > 0) {
+                int drop = Math.min(overflow, inSize);
+                inHead = (inHead + drop) % maxInBufferBytes;
+                inSize -= drop;
+            }
+            int tailStart = (inHead + inSize) % maxInBufferBytes;
+            int firstPart = Math.min(maxInBufferBytes - tailStart, data.length);
+            System.arraycopy(data, 0, inBuffer, tailStart, firstPart);
+            if (firstPart < data.length) {
+                System.arraycopy(data, firstPart, inBuffer, 0, data.length - firstPart);
+            }
+            inSize += data.length;
+        }
+    }
+
+    private boolean popConvertedBytes(byte[] dst, int length) {
+        synchronized (inLock) {
+            if (inSize < length) {
+                return false;
+            }
+            int firstPart = Math.min(maxInBufferBytes - inHead, length);
+            System.arraycopy(inBuffer, inHead, dst, 0, firstPart);
+            if (firstPart < length) {
+                System.arraycopy(inBuffer, 0, dst, firstPart, length - firstPart);
+            }
+            inHead = (inHead + length) % maxInBufferBytes;
+            inSize -= length;
+            return true;
+        }
+    }
+
+    private void resetBuffers() {
+        synchronized (outAccumLock) {
+            outAccum = new byte[0];
+        }
+        synchronized (inLock) {
+            inHead = 0;
+            inSize = 0;
+        }
+    }
+
+    private void handleControlMessage(String text) {
+        try {
+            JSONObject obj = new JSONObject(text);
+            String type = obj.optString("type");
+            if ("ready".equals(type) || "voice_switched".equals(type)) {
+                activeVoiceId = obj.optString("voice_id", activeVoiceId);
+                activeEngine = obj.optString("engine", activeEngine);
+                emitStats();
+            } else if ("pong".equals(type)) {
+                long sentAt = obj.optLong("t", 0L);
+                if (sentAt > 0L) {
+                    lastRttMs = System.currentTimeMillis() - sentAt;
+                }
+                lastInferMs = (float) obj.optDouble("infer_ms", 0.0);
+                emitStats();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void startHeartbeat() {
+        if (pingFuture != null) {
+            pingFuture.cancel(true);
+        }
+        pingFuture = pingScheduler.scheduleAtFixedRate(() -> {
+            if (connected.get()) {
+                WebSocket ws = webSocket;
+                if (ws == null) return;
+                try {
+                    JSONObject ping = new JSONObject();
+                    ping.put("type", "ping");
+                    ping.put("t", System.currentTimeMillis());
+                    ws.send(ping.toString());
+                } catch (Exception ignored) {
+                }
+            }
+        }, 1, 1, TimeUnit.SECONDS);
+    }
+
+    private void emitStats() {
+        if (onStatsUpdate != null) {
+            onStatsUpdate.onStats(new LatencyStats(
+                    connected.get(), !isHealthy(), lastRttMs, lastInferMs, activeEngine, activeVoiceId
+            ));
+        }
+    }
+}

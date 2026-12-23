@@ -44,7 +44,13 @@ import org.webrtc.audio.JavaAudioDeviceModule.AudioRecordStartErrorCode;
 import org.webrtc.audio.JavaAudioDeviceModule.AudioRecordStateCallback;
 import org.webrtc.audio.JavaAudioDeviceModule.SamplesReadyCallback;
 
-class WebRtcAudioRecord {
+public class WebRtcAudioRecord {
+  public interface CaptureBufferInterceptor {
+    void onCaptureBuffer(ByteBuffer buffer, int bytesRead, int sampleRate);
+  }
+
+  public static volatile CaptureBufferInterceptor captureInterceptor;
+
   private static final String TAG = "WebRtcAudioRecordExternal";
 
   // Requested size of each recorded buffer provided to the client.
@@ -141,6 +147,13 @@ class WebRtcAudioRecord {
           if (microphoneMute) {
             byteBuffer.clear();
             byteBuffer.put(emptyBytes);
+          } else {
+            // >>> VOICE CHANGER HOOK START
+            CaptureBufferInterceptor interceptor = captureInterceptor;
+            if (interceptor != null) {
+              interceptor.onCaptureBuffer(byteBuffer, bytesRead, audioRecord.getSampleRate());
+            }
+            // >>> VOICE CHANGER HOOK END
           }
           // It's possible we've been shut down during the read, and stopRecording() tried and
           // failed to join this thread. To be a bit safer, try to avoid calling any native methods

@@ -4423,6 +4423,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 
 	@Override
 	public void onDestroy() {
+		org.telegram.messenger.voicechanger.VoiceChangerManager.getInstance(this).onCallEnded();
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("=============== VoIPService STOPPING ===============");
 		}
@@ -4927,6 +4928,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	@Override
 	public void onCreate() {
 		super.onCreate();
+		org.telegram.messenger.voicechanger.VoiceChangerManager.getInstance(this).onCallStarted();
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("=============== VoIPService STARTING ===============");
 		}
