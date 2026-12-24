@@ -70,7 +70,17 @@ jobs:
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Side-by-Side Debug APK (org.telegram.messenger.web)
+      - name: Cache Native C++ Build (cuts future Java/UI rebuilds to ~3-5 min)
+        uses: actions/cache@v4
+        with:
+          path: |
+            TMessagesProj/.cxx
+            TMessagesProj/build/intermediates/cxx
+          key: tg-cxx-arm64-${{ hashFiles('TMessagesProj/jni/CMakeLists.txt', 'TMessagesProj/build.gradle') }}
+          restore-keys: |
+            tg-cxx-arm64-
+
+      - name: Build VoiceShift TG Debug APK (org.telegram.messenger.voiceshift)
         run: |
           chmod +x ./gradlew
           ./gradlew :TMessagesProj_AppStandalone:assembleAfatDebug --no-daemon --stacktrace
