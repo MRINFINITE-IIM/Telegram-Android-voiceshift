@@ -1155,7 +1155,7 @@ public class VoIPFragment implements
         vcBg.setCornerRadius(AndroidUtilities.dp(18));
         vcPillBtn.setBackground(vcBg);
         vcPillBtn.setOnClickListener(v -> new org.telegram.messenger.voicechanger.VoiceChangerBottomSheet(activity).show());
-        frameLayout.addView(vcPillBtn, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.RIGHT, 0, 56, 16, 0));
+        frameLayout.addView(vcPillBtn, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 128));
         int horizontalMargin = isTablet() ? 100 : 27;
         frameLayout.addView(acceptDeclineView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 186, Gravity.BOTTOM, horizontalMargin, 0, horizontalMargin, 0));
 
