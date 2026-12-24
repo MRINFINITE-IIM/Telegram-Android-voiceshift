@@ -16,6 +16,15 @@ import okio.ByteString;
 import org.json.JSONObject;
 import org.telegram.messenger.voicechanger.VoiceChangerModels.LatencyStats;
 
+/**
+ * Real-time binary WebSocket PCM client with VoIP pre-roll jitter buffer.
+ *
+ * Key anti-pop design:
+ * - Waits for ~180 ms pre-roll before draining so TCP proxy jitter doesn't starve 10 ms frames.
+ * - On brief underruns while healthy/connected, smoothly fades to silence instead of flashing
+ *   raw unconverted male voice (which caused the "patting / network glitch" sound).
+ * - Only bypasses to raw mic if the server is genuinely unreachable/disconnected.
+ */
 public class VoiceChangerStreamClient {
     public interface StatsCallback {
         void onStats(LatencyStats stats);
@@ -41,14 +50,18 @@ public class VoiceChangerStreamClient {
     private volatile float lastInferMs = 0f;
 
     private int chunkBytesTarget = 3840; // 120 ms @ 16 kHz mono PCM16
+    private int preRollBytes = 5760;     // 180 ms jitter cushion @ 16 kHz mono PCM16
     private final Object outAccumLock = new Object();
     private byte[] outAccum = new byte[0];
 
     private final Object inLock = new Object();
-    private final int maxInBufferBytes = 16000 * 2 * 1;
+    private final int maxInBufferBytes = 16000 * 2 * 3 / 4; // 750 ms cap prevents lag drift
     private final byte[] inBuffer = new byte[maxInBufferBytes];
     private int inHead = 0;
     private int inSize = 0;
+    private boolean prebuffering = true;
+    private int lastOutSample = 0;
+    private int underrunCount = 0;
 
     public VoiceChangerStreamClient(long maxLatencyMs, StatsCallback onStatsUpdate) {
         this.maxLatencyMs = maxLatencyMs;
@@ -59,6 +72,8 @@ public class VoiceChangerStreamClient {
         disconnect();
         this.activeVoiceId = voiceId;
         this.chunkBytesTarget = (sampleRate * chunkMs / 1000) * 2;
+        // 1.5 chunks pre-roll absorbs proxy jitter cleanly without adding heavy lag
+        this.preRollBytes = Math.min(maxInBufferBytes / 2, (chunkBytesTarget * 3) / 2);
         resetBuffers();
 
         Request req = new Request.Builder().url(wsUrl).build();
@@ -118,7 +133,7 @@ public class VoiceChangerStreamClient {
             return false;
         }
         long age = System.currentTimeMillis() - lastResponseMs.get();
-        return age <= Math.max(maxLatencyMs * 3L, 2500L);
+        return age <= Math.max(maxLatencyMs * 4L, 3000L);
     }
 
     public void switchVoice(String voiceId) {
@@ -169,7 +184,10 @@ public class VoiceChangerStreamClient {
             }
             outAccum = Arrays.copyOfRange(merged, offset, merged.length);
         }
-        return popConvertedBytes(frame, length);
+        // Always replaces the frame while connected & healthy (outputs faded silence on brief underrun,
+        // never flashing raw unconverted male voice mid-sentence).
+        fillConvertedOrSmoothSilence(frame, length);
+        return true;
     }
 
     private void pushConvertedBytes(byte[] data) {
@@ -187,22 +205,40 @@ public class VoiceChangerStreamClient {
                 System.arraycopy(data, firstPart, inBuffer, 0, data.length - firstPart);
             }
             inSize += data.length;
+            if (prebuffering && inSize >= preRollBytes) {
+                prebuffering = false;
+            }
         }
     }
 
-    private boolean popConvertedBytes(byte[] dst, int length) {
+    private void fillConvertedOrSmoothSilence(byte[] dst, int length) {
         synchronized (inLock) {
-            if (inSize < length) {
-                return false;
+            if (!prebuffering && inSize >= length) {
+                int firstPart = Math.min(maxInBufferBytes - inHead, length);
+                System.arraycopy(inBuffer, inHead, dst, 0, firstPart);
+                if (firstPart < length) {
+                    System.arraycopy(inBuffer, 0, dst, firstPart, length - firstPart);
+                }
+                inHead = (inHead + length) % maxInBufferBytes;
+                inSize -= length;
+                if (length >= 2) {
+                    lastOutSample = (short) ((dst[length - 2] & 0xFF) | ((dst[length - 1] & 0xFF) << 8));
+                }
+                return;
             }
-            int firstPart = Math.min(maxInBufferBytes - inHead, length);
-            System.arraycopy(inBuffer, inHead, dst, 0, firstPart);
-            if (firstPart < length) {
-                System.arraycopy(inBuffer, 0, dst, firstPart, length - firstPart);
+            if (!prebuffering) {
+                underrunCount++;
+                prebuffering = true;
             }
-            inHead = (inHead + length) % maxInBufferBytes;
-            inSize -= length;
-            return true;
+            // Smooth linear decay to zero over this 10 ms frame (zero click, zero raw male pop)
+            int samples = length / 2;
+            int start = lastOutSample;
+            for (int i = 0; i < samples; i++) {
+                int val = samples > 1 ? (start * (samples - 1 - i)) / (samples - 1) : 0;
+                dst[i * 2] = (byte) (val & 0xFF);
+                dst[i * 2 + 1] = (byte) ((val >> 8) & 0xFF);
+            }
+            lastOutSample = 0;
         }
     }
 
@@ -213,6 +249,9 @@ public class VoiceChangerStreamClient {
         synchronized (inLock) {
             inHead = 0;
             inSize = 0;
+            prebuffering = true;
+            lastOutSample = 0;
+            underrunCount = 0;
         }
     }
 
