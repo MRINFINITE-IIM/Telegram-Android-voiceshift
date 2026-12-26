@@ -50,16 +50,20 @@ public class VoiceChangerStreamClient {
     private volatile float lastInferMs = 0f;
 
     private int chunkBytesTarget = 3840; // 120 ms @ 16 kHz mono PCM16
-    private int preRollBytes = 5760;     // 180 ms jitter cushion @ 16 kHz mono PCM16
+    private int preRollBytes = 9600;     // 300 ms jitter cushion (absorbs India <-> US-East jitter)
+    private int resumeRollBytes = 4800;  // 150 ms quick resume after brief stall
     private final Object outAccumLock = new Object();
     private byte[] outAccum = new byte[0];
 
     private final Object inLock = new Object();
-    private final int maxInBufferBytes = 16000 * 2 * 3 / 4; // 750 ms cap prevents lag drift
+    private final int maxInBufferBytes = 16000 * 2 * 96 / 100; // 960 ms cap prevents lag drift
     private final byte[] inBuffer = new byte[maxInBufferBytes];
     private int inHead = 0;
     private int inSize = 0;
     private boolean prebuffering = true;
+    private int targetRollBytes = 9600;
+    private int consecutiveMisses = 0;
+    private boolean rampInNext = true;
     private int lastOutSample = 0;
     private int underrunCount = 0;
 
@@ -72,8 +76,10 @@ public class VoiceChangerStreamClient {
         disconnect();
         this.activeVoiceId = voiceId;
         this.chunkBytesTarget = (sampleRate * chunkMs / 1000) * 2;
-        // 1.5 chunks pre-roll absorbs proxy jitter cleanly without adding heavy lag
-        this.preRollBytes = Math.min(maxInBufferBytes / 2, (chunkBytesTarget * 3) / 2);
+        // 2.5 chunks initial pre-roll (~300 ms) absorbs transatlantic proxy jitter smoothly
+        this.preRollBytes = Math.min(maxInBufferBytes / 2, (chunkBytesTarget * 5) / 2);
+        this.resumeRollBytes = Math.min(preRollBytes, (chunkBytesTarget * 5) / 4);
+        this.targetRollBytes = this.preRollBytes;
         resetBuffers();
 
         Request req = new Request.Builder().url(wsUrl).build();
@@ -205,8 +211,10 @@ public class VoiceChangerStreamClient {
                 System.arraycopy(data, firstPart, inBuffer, 0, data.length - firstPart);
             }
             inSize += data.length;
-            if (prebuffering && inSize >= preRollBytes) {
+            if (prebuffering && inSize >= targetRollBytes) {
                 prebuffering = false;
+                consecutiveMisses = 0;
+                rampInNext = true;
             }
         }
     }
@@ -221,14 +229,31 @@ public class VoiceChangerStreamClient {
                 }
                 inHead = (inHead + length) % maxInBufferBytes;
                 inSize -= length;
+                consecutiveMisses = 0;
+                if (rampInNext) {
+                    // Smooth 10 ms fade-in on resume eliminates click/pop/patting completely
+                    int samples = length / 2;
+                    for (int i = 0; i < samples; i++) {
+                        int s = (short) ((dst[i * 2] & 0xFF) | ((dst[i * 2 + 1] & 0xFF) << 8));
+                        int ramped = samples > 1 ? (s * i) / (samples - 1) : s;
+                        dst[i * 2] = (byte) (ramped & 0xFF);
+                        dst[i * 2 + 1] = (byte) ((ramped >> 8) & 0xFF);
+                    }
+                    rampInNext = false;
+                }
                 if (length >= 2) {
                     lastOutSample = (short) ((dst[length - 2] & 0xFF) | ((dst[length - 1] & 0xFF) << 8));
                 }
                 return;
             }
             if (!prebuffering) {
-                underrunCount++;
-                prebuffering = true;
+                consecutiveMisses++;
+                // Allow 3 tiny missed frames (30 ms) before re-buffering so brief jitter doesn't cause big mute gaps
+                if (consecutiveMisses >= 3) {
+                    underrunCount++;
+                    prebuffering = true;
+                    targetRollBytes = resumeRollBytes;
+                }
             }
             // Smooth linear decay to zero over this 10 ms frame (zero click, zero raw male pop)
             int samples = length / 2;
@@ -239,6 +264,7 @@ public class VoiceChangerStreamClient {
                 dst[i * 2 + 1] = (byte) ((val >> 8) & 0xFF);
             }
             lastOutSample = 0;
+            rampInNext = true;
         }
     }
 
@@ -250,6 +276,9 @@ public class VoiceChangerStreamClient {
             inHead = 0;
             inSize = 0;
             prebuffering = true;
+            targetRollBytes = preRollBytes;
+            consecutiveMisses = 0;
+            rampInNext = true;
             lastOutSample = 0;
             underrunCount = 0;
         }

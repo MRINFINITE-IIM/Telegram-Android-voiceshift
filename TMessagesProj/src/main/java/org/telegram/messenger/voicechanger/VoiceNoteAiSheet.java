@@ -479,11 +479,12 @@ public class VoiceNoteAiSheet extends Dialog {
 
             TLRPC.TL_documentAttributeAudio attr = new TLRPC.TL_documentAttributeAudio();
             attr.voice = true;
+            attr.flags |= 1024; // TL voice flag ensures Telegram renders native voice-note bubble (not file)
             attr.duration = convertedDurationSec;
             byte[] wf = MediaController.getWaveform(convertedFile.getAbsolutePath());
             if (wf != null && wf.length > 0) {
                 attr.waveform = wf;
-                attr.flags |= 4;
+                attr.flags |= 4; // TL waveform flag
             }
             doc.attributes.add(attr);
 
