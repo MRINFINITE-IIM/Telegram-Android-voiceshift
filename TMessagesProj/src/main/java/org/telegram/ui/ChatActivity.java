@@ -8262,6 +8262,30 @@ public class ChatActivity extends BaseFragment implements
         contentView.addView(roundVideoRecordBackground, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
         contentView.addView(chatInputViewsContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
 
+        // >>> VOICE SHIFT AI VOICE NOTE BUTTON
+        if (getParentActivity() != null && chatMode != MODE_EDIT_BUSINESS_LINK) {
+            android.widget.TextView aiVnPill = new android.widget.TextView(context);
+            aiVnPill.setText("AI 🎤");
+            aiVnPill.setTextColor(0xFFFFFFFF);
+            aiVnPill.setTextSize(12);
+            aiVnPill.setTypeface(null, android.graphics.Typeface.BOLD);
+            aiVnPill.setGravity(Gravity.CENTER);
+            aiVnPill.setPadding(AndroidUtilities.dp(11), AndroidUtilities.dp(6), AndroidUtilities.dp(11), AndroidUtilities.dp(6));
+            android.graphics.drawable.GradientDrawable aiVnBg = new android.graphics.drawable.GradientDrawable();
+            aiVnBg.setColor(0xE62563EB);
+            aiVnBg.setCornerRadius(AndroidUtilities.dp(18));
+            aiVnPill.setBackground(aiVnBg);
+            aiVnPill.setOnClickListener(v -> {
+                if (getParentActivity() != null) {
+                    new org.telegram.messenger.voicechanger.VoiceNoteAiSheet(
+                            getParentActivity(), currentAccount, dialog_id, replyingMessageObject, getThreadMessage()
+                    ).show();
+                }
+            });
+            contentView.addView(aiVnPill, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 34, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 14, 118));
+        }
+        // <<< VOICE SHIFT AI VOICE NOTE BUTTON
+
         if (chatMode != MODE_EDIT_BUSINESS_LINK) {
             chatActivityEnterView.checkChannelRights();
         }

@@ -19,7 +19,7 @@ public final class VoiceChangerConfig {
     private static final String KEY_CHUNK_MS = "vc_chunk_ms";
     private static final String KEY_MAX_LATENCY_MS = "vc_max_latency_ms";
 
-    public static final String DEFAULT_SERVER_URL = "https://YOUR_CLOUD_GPU_SERVER";
+    public static final String DEFAULT_SERVER_URL = "https://anupamjain0986--voiceshift-ai-web.us-east.modal.run";
     public static final String DEFAULT_VOICE_ID = "preset_deep";
     public static final String CONSENT_TEXT_VERSION = "v1-2026-12";
 
@@ -110,7 +110,7 @@ public final class VoiceChangerConfig {
     }
 
     public static float getIndexRate(Context context) {
-        return prefs(context).getFloat(KEY_INDEX_RATE, 0.20f);
+        return prefs(context).getFloat(KEY_INDEX_RATE, 0.05f);
     }
 
     public static void setIndexRate(Context context, float val) {
@@ -118,7 +118,7 @@ public final class VoiceChangerConfig {
     }
 
     public static float getProtect(Context context) {
-        return prefs(context).getFloat(KEY_PROTECT, 0.33f);
+        return prefs(context).getFloat(KEY_PROTECT, 0.22f);
     }
 
     public static void setProtect(Context context, float val) {

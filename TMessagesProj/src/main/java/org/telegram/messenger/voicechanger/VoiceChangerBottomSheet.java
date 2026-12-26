@@ -47,19 +47,19 @@ public class VoiceChangerBottomSheet extends Dialog implements VoiceChangerManag
     private final TextView[] presetSubs = new TextView[4];
 
     private static final String[] PRESET_LABELS = {
+            "Crisp Hinglish",
             "Natural Call",
             "Soft & Breathy",
-            "Crisp Hindi",
             "Strong Match"
     };
     private static final String[] PRESET_DESCS = {
+            "Best English/Hindi",
             "Balanced realism",
             "Whispers & soft tone",
-            "Sharp consonants",
             "Closest voice match"
     };
-    private static final float[] PRESET_INDEX = {0.20f, 0.05f, 0.15f, 0.35f};
-    private static final float[] PRESET_PROTECT = {0.33f, 0.20f, 0.22f, 0.38f};
+    private static final float[] PRESET_INDEX = {0.05f, 0.15f, 0.00f, 0.30f};
+    private static final float[] PRESET_PROTECT = {0.22f, 0.30f, 0.18f, 0.35f};
 
     public VoiceChangerBottomSheet(Context context) {
         super(context);

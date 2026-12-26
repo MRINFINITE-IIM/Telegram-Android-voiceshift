@@ -233,6 +233,41 @@ public class VoiceChangerApiClient {
         }
     }
 
+    public File convertVoiceNote(File inputFile, String voiceId, float indexRate, float protect, File outputFile) throws IOException {
+        String token = ensureToken();
+        MultipartBody body = new MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("voice_id", voiceId)
+                .addFormDataPart("output_format", "ogg")
+                .addFormDataPart("index_rate", String.valueOf(indexRate))
+                .addFormDataPart("protect", String.valueOf(protect))
+                .addFormDataPart("file", inputFile.getName(), RequestBody.create(inputFile, AUDIO_TYPE))
+                .build();
+        Request req = new Request.Builder()
+                .url(baseUrl() + "/api/v1/convert")
+                .addHeader("Authorization", "Bearer " + token)
+                .post(body)
+                .build();
+        try (Response resp = http.newCall(req).execute()) {
+            if (!resp.isSuccessful() || resp.body() == null) {
+                String raw = resp.body() != null ? resp.body().string() : "";
+                throw new IOException(extractDetail(raw, resp.code()));
+            }
+            if (outputFile.getParentFile() != null) {
+                outputFile.getParentFile().mkdirs();
+            }
+            try (java.io.InputStream in = resp.body().byteStream();
+                 java.io.FileOutputStream out = new java.io.FileOutputStream(outputFile)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+            }
+            return outputFile;
+        }
+    }
+
     public void deleteVoice(String voiceId) throws IOException {
         String token = ensureToken();
         Request req = new Request.Builder()
